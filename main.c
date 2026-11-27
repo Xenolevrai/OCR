@@ -16,15 +16,9 @@
 // --- VARIABLES GLOBALES ---
 FoundWords words[MAX_WORDS];
 int count = 0;
-int cell_size = 40;
-char grid[MAX_ROWS][MAX_COLS];
-int rows = 0, cols = 0;
-int offset_x = 0;
-int offset_y = 0;
-int needs_saving=0;
 
 SDL_Surface *wordGrid = NULL;
-int rotateAngle = 0;
+SDL_Surface *solvedGrid = NULL; // image avec les mots surlignés, après résolution
 
 // Variable globale pour le réseau de neurones
 Network global_net;
@@ -51,6 +45,7 @@ void terminate(SDL_Window *window, SDL_Renderer *renderer, SDL_Texture *texture,
   liberer_poids(&global_net);
 
   if (wordGrid) SDL_FreeSurface(wordGrid);
+  if (solvedGrid) SDL_FreeSurface(solvedGrid);
   SDL_DestroyWindow(window);
   SDL_DestroyRenderer(renderer);
   SDL_DestroyTexture(texture);
@@ -76,6 +71,21 @@ void generate_text_from_images(WordList list, int is_grid, const char *output_fi
     fclose(f);
 }
 
+// --- CHARGEMENT D'UNE NOUVELLE IMAGE ---
+void open_image(const char *path) {
+    SDL_Surface *tmp = IMG_Load(path);
+    if (!tmp) {
+        printf("Impossible d'ouvrir l'image %s : %s\n", path, IMG_GetError());
+        return;
+    }
+    if (wordGrid) SDL_FreeSurface(wordGrid);
+    if (solvedGrid) SDL_FreeSurface(solvedGrid);
+    wordGrid = process_image(tmp);
+    solvedGrid = NULL;
+    count = 0;
+    SDL_FreeSurface(tmp);
+}
+
 // --- GESTION DES EVENEMENTS ---
 int event_handler(SDL_Window *window, SDL_Renderer *renderer,
                   SDL_Texture **texture, Button *dragDrop, Button *rotation,
@@ -91,16 +101,7 @@ int event_handler(SDL_Window *window, SDL_Renderer *renderer,
       SDL_GetMouseState(&mouseX, &mouseY);
       if (isInsideRect(dragDrop, mouseX, mouseY) || wordGrid == NULL) {
         char *droppedFile = event.drop.file;
-        if (wordGrid) SDL_FreeSurface(wordGrid);
-
-        SDL_Surface *tmp = IMG_Load(droppedFile);
-        if (tmp) {
-            wordGrid = process_image(tmp);
-            SDL_FreeSurface(tmp);
-            // Reset des variables
-            count = 0;
-            rows = 0; 
-        }
+        open_image(droppedFile);
         SDL_free(droppedFile);
       }
       return 1;
@@ -127,22 +128,23 @@ int event_handler(SDL_Window *window, SDL_Renderer *renderer,
       SDL_GetMouseState(&mouseX, &mouseY);
 
       // Rotation
+      // On tourne vraiment l'image (pas seulement l'affichage) pour que la résolution en tienne compte
       if (isInsideRect(rotation, mouseX, mouseY) && wordGrid != NULL) {
-        rotateAngle = (rotateAngle + 90) % 360;
+        SDL_Surface *rotated = rotate_90(wordGrid);
+        if (rotated) {
+            SDL_FreeSurface(wordGrid);
+            wordGrid = rotated;
+            if (solvedGrid) SDL_FreeSurface(solvedGrid);
+            solvedGrid = NULL;
+            count = 0;
+        }
       }
 
       // Upload Fichier
       if (isInsideRect(downloads, mouseX, mouseY)) {
         char *selectedImage = openImageBrowser(font);
         if (selectedImage) {
-            if (wordGrid) SDL_FreeSurface(wordGrid);
-            SDL_Surface *tmp = IMG_Load(selectedImage);
-            if (tmp) {
-                wordGrid = process_image(tmp);
-                SDL_FreeSurface(tmp);
-                count = 0; // Reset
-                rows = 0;
-            }
+            open_image(selectedImage);
             free(selectedImage);
         }
       }
@@ -162,48 +164,31 @@ int event_handler(SDL_Window *window, SDL_Renderer *renderer,
             generate_text_from_images(grid_pos_letters, 1, "algorithmic/grid.txt");
             generate_text_from_images(list_pos_letters, 0, "algorithmic/list.txt");
 
-            // 4. Nettoyage listes
             free_word_list(&list_pos_letters);
-            free_word_list(&grid_pos_letters);
 
-            // 5. Algorithme de recherche de mots
+            // 4. Algorithme de recherche de mots
             char *result = solver("algorithmic/grid.txt", "algorithmic/list.txt");
 
             if (result) {
                 printf("Resultat Solver : %s\n", result);
-                
-                // --- AJOUT : SAUVEGARDE DU FICHIER RESULT.TXT ---
+
                 FILE *fres = fopen("algorithmic/result.txt", "w");
                 if (fres) {
                     fprintf(fres, "%s", result);
                     fclose(fres);
                 }
-                
-                // On met à jour la grille et les mots
-                load_grid(renderer, "algorithmic/grid.txt", grid, &rows, &cols, cell_size);
-
-                if (cols > 0) 
-                {
-                    cell_size = wordGrid->w / cols;
-                }
-
-                int cell_w = wordGrid->w / cols;
-                int cell_h = wordGrid->h / rows;
-                cell_size = (cell_w < cell_h) ? cell_w : cell_h;
-
-                offset_x = dragDrop->rect.x + (dragDrop->rect.w - cell_size * cols) / 2;
-                offset_y = dragDrop->rect.y + (dragDrop->rect.h - cell_size * rows) / 2;
-
-                // --- AJOUT : CALCUL AUTOMATIQUE DE LA TAILLE DES CASES ---
-                load_words("algorithmic/result.txt", words, &count);
-		SDL_RenderSetClipRect(renderer, &dragDrop->rect);
-                if (count > 0 && rows > 0) 
-                { display_found_words(renderer, words, count, cell_size, rows, cols,grid, dragDrop); }
-                SDL_RenderSetClipRect(renderer, NULL);
-                SDL_RenderPresent(renderer);
                 free(result);
-                needs_saving=1;
+
+                // 5. Surlignage des mots trouvés sur l'image, à la position réelle des lettres
+                load_words("algorithmic/result.txt", words, &count);
+                printf("%d mot(s) trouve(s)\n", count);
+                if (solvedGrid) SDL_FreeSurface(solvedGrid);
+                solvedGrid = highlight_words(wordGrid, grid_pos_letters, words, count);
+
+                if (solvedGrid && SDL_SaveBMP(solvedGrid, "results/solved_grid.bmp") == 0)
+                    printf("Result file saved in results/solved_grid.bmp\n");
             }
+            free_word_list(&grid_pos_letters);
       }
       break;
 
@@ -249,11 +234,8 @@ int main() {
     SDL_RenderClear(renderer);
 
     if (wordGrid != NULL) {
-        rotateImage(renderer, wordGrid, &dragDrop, rotateAngle);
-        if (count > 0 && rows > 0) {
-            display_found_words(renderer, words, count, cell_size, rows, cols, grid, &dragDrop);
-        }
-        } else {
+        displayImage(renderer, solvedGrid ? solvedGrid : wordGrid, &dragDrop);
+    } else {
         drawButton(renderer, NULL, &dragDrop);
         drawTextOnButton(renderer, font, &dragDrop, "DragDrop");
     }
@@ -264,17 +246,6 @@ int main() {
     drawTextOnButton(renderer, font, &downloads, "File Upload");
     drawButton(renderer, NULL, &resolution);
     drawTextOnButton(renderer, font, &resolution, "Solve the grid");
-
-    if(needs_saving)
-    {
-        WordList gris_pos_letters= detect_grid_structure(wordGrid);
-        save_result(renderer,gris_pos_letters);
-        if (rename("results/output.bmp", "results/solved_grid.bmp") == 0)
-            printf("Result file saved in results/solved_grid.bmp\n");
-        needs_saving=0;
-        free_word_list(&gris_pos_letters);
-    }
-
 
     SDL_RenderPresent(renderer);
 

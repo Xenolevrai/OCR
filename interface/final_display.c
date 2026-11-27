@@ -1,174 +1,94 @@
 #include "final_display.h"
 #include <SDL2/SDL.h>
-#include <SDL2/SDL_image.h>
-#include <SDL2/SDL_ttf.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <math.h>
-#include "button.h"
-
-extern int offset_x;
-extern int offset_y;
-
-void load_grid(SDL_Renderer *renderer, const char *filename,
-               char grid[MAX_ROWS][MAX_COLS], int *rows, int *cols,
-               int cell_size) {
-  FILE *f = fopen(filename, "r");
-  if (!f) {
-    return;
-  }
-
-  *rows = 0;
-  *cols = 0;
-
-  while (fscanf(f, "%s", grid[*rows]) == 1) {
-    int len = strlen(grid[*rows]);
-    if (len > *cols)
-      *cols = len;
-    (*rows)++;
-  }
-
-  fclose(f);
-
-  SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
-  for (int i = 0; i < *rows; i++) {
-    for (int j = 0; j < *cols; j++) {
-      SDL_Rect cell = {j * cell_size, i * cell_size, cell_size, cell_size};
-      SDL_SetRenderDrawColor(renderer, 255, 255, 255, 100);
-      SDL_RenderFillRect(renderer, &cell);
-    }
-  }
-}
 
 void load_words(const char *filename, FoundWords words[MAX_WORDS], int *count) {
   FILE *f = fopen(filename, "r");
+  *count = 0;
   if (!f) {
     perror("Erreur ouverture fichier result.txt");
-    *count = 0;
     return;
   }
 
-  *count = 0;
-   char buffer[4096];
-    if (fgets(buffer, sizeof(buffer), f)) {
-        char *p = buffer;
-        int r1, c1, r2, c2;
-
-        while (sscanf(p, "(%d,%d)(%d,%d)", &r1, &c1, &r2, &c2) == 4) {
-            words[*count].start_row = r1;
-            words[*count].start_col = c1;
-            words[*count].end_row   = r2;
-            words[*count].end_col   = c2;
-            (*count)++;
-
-            if (*count >= MAX_WORDS) break;
-
-            // avancer le pointeur après ce bloc
-            while (*p && *p != ' ') p++;
-            while (*p == ' ') p++;   
-            }
+  // Format : "(r1,c1)(r2,c2) notFound (r1,c1)(r2,c2) ..." : on garde les mots trouvés
+  char token[64];
+  while (*count < MAX_WORDS && fscanf(f, "%63s", token) == 1) {
+    int r1, c1, r2, c2;
+    if (sscanf(token, "(%d,%d)(%d,%d)", &r1, &c1, &r2, &c2) == 4) {
+      words[*count].start_row = r1;
+      words[*count].start_col = c1;
+      words[*count].end_row = r2;
+      words[*count].end_col = c2;
+      (*count)++;
+    }
   }
 
   fclose(f);
 }
 
+// Centre de la lettre (row, col) de la grille ; renvoie 0 si elle n'existe pas
+static int letter_center(WordList grid_letters, int row, int col, int *x, int *y, int *h) {
+  if (row < 0 || row >= grid_letters.word_count) return 0;
+  if (col < 0 || col >= grid_letters.words[row].letter_count) return 0;
+  Letter l = grid_letters.words[row].letters[col];
+  *x = (l.x0 + l.x1) / 2;
+  *y = (l.y0 + l.y1) / 2;
+  *h = l.y1 - l.y0;
+  return 1;
+}
 
-char *extract_word_from_grid(const FoundWords *word, char grid[MAX_ROWS][MAX_COLS]) {
-  int dr = word->end_row - word->start_row;
-  int dc = word->end_col - word->start_col;
+// Distance du point (px, py) au segment (x0, y0) - (x1, y1)
+static double distance_segment(double px, double py, double x0, double y0, double x1, double y1) {
+  double dx = x1 - x0, dy = y1 - y0;
+  double len2 = dx * dx + dy * dy;
+  double t = len2 > 0 ? ((px - x0) * dx + (py - y0) * dy) / len2 : 0;
+  if (t < 0) t = 0;
+  if (t > 1) t = 1;
+  return hypot(px - (x0 + t * dx), py - (y0 + t * dy));
+}
 
-  int len = fmax(abs(dr), abs(dc)) + 1;
-  if (len <= 0 || len > MAX_COLS) return NULL;
-
-  char *result = malloc(len + 1);
+SDL_Surface *highlight_words(SDL_Surface *image, WordList grid_letters,
+                             FoundWords words[MAX_WORDS], int count) {
+  SDL_Surface *result = SDL_ConvertSurfaceFormat(image, SDL_PIXELFORMAT_RGBA8888, 0);
   if (!result) return NULL;
 
-  int step_r = (dr == 0) ? 0 : (dr / abs(dr));
-  int step_c = (dc == 0) ? 0 : (dc / abs(dc));
+  static const Uint8 colors[6][3] = {
+      {230, 40, 40}, {40, 120, 230}, {30, 170, 60}, {230, 140, 20}, {160, 50, 200}, {20, 170, 170}};
+  Uint32 *pixels = (Uint32 *)result->pixels;
+  int pitch = result->pitch / 4;
 
-  int r = word->start_row;
-  int c = word->start_col;
-
-  for (int i = 0; i < len; i++) {
-    if (r < 0 || r >= MAX_ROWS || c < 0 || c >= MAX_COLS) {
-      result[i] = '?'; // caractère invalide
-    } else {
-      result[i] = grid[r][c];
+  for (int i = 0; i < count; i++) {
+    int x0, y0, h0, x1, y1, h1;
+    if (!letter_center(grid_letters, words[i].start_row, words[i].start_col, &x0, &y0, &h0) ||
+        !letter_center(grid_letters, words[i].end_row, words[i].end_col, &x1, &y1, &h1)) {
+      continue;
     }
-    r += step_r;
-    c += step_c;
+
+    // Bande arrondie qui relie la première et la dernière lettre du mot
+    double radius = 0.8 * (h0 > h1 ? h0 : h1);
+    const Uint8 *c = colors[i % 6];
+    int min_x = (int)fmax(0, fmin(x0, x1) - radius), max_x = (int)fmin(result->w - 1, fmax(x0, x1) + radius);
+    int min_y = (int)fmax(0, fmin(y0, y1) - radius), max_y = (int)fmin(result->h - 1, fmax(y0, y1) + radius);
+
+    for (int y = min_y; y <= max_y; y++) {
+      for (int x = min_x; x <= max_x; x++) {
+        double d = distance_segment(x, y, x0, y0, x1, y1);
+        if (d > radius) continue;
+
+        // bord de la bande en couleur pleine, intérieur transparent
+        double alpha = (d > radius - 2) ? 1.0 : 0.35;
+        Uint8 r, g, b, a;
+        SDL_GetRGBA(pixels[y * pitch + x], result->format, &r, &g, &b, &a);
+        r = (Uint8)(r * (1 - alpha) + c[0] * alpha);
+        g = (Uint8)(g * (1 - alpha) + c[1] * alpha);
+        b = (Uint8)(b * (1 - alpha) + c[2] * alpha);
+        pixels[y * pitch + x] = SDL_MapRGBA(result->format, r, g, b, 255);
+      }
+    }
   }
-
-  result[len] = '\0';
-
-  // Debug : afficher les coordonnées et le mot reconstruit
-  printf("Coordonnées : (%d,%d) → (%d,%d) | Mot : %s\n",
-         word->start_row, word->start_col, word->end_row, word->end_col, result);
 
   return result;
 }
-
-
-void display_found_words(SDL_Renderer *renderer, FoundWords words[MAX_WORDS],
-                         int count, int cell_size, int rows, int cols,
-                         char grid[MAX_ROWS][MAX_COLS], Button *dragDrop) {
-    // Créer une surface transparente de la taille de la fenêtre
-    int window_width, window_height;
-    SDL_GetRendererOutputSize(renderer, &window_width, &window_height);
-
-    SDL_Surface *rectSurface = SDL_CreateRGBSurfaceWithFormat(
-        0, window_width, window_height, 32, SDL_PIXELFORMAT_RGBA8888);
-    SDL_FillRect(rectSurface, NULL,
-                 SDL_MapRGBA(rectSurface->format, 0, 0, 0, 0));
-
-    SDL_Renderer *rectRenderer = SDL_CreateSoftwareRenderer(rectSurface);
-    SDL_SetRenderDrawBlendMode(rectRenderer, SDL_BLENDMODE_BLEND);
-
-    // Dessiner les rectangles sur la surface temporaire
-    for (int i = 0; i < count; i++) {
-        int dr = words[i].end_row - words[i].start_row;
-        int dc = words[i].end_col - words[i].start_col;
-        int step_r = (dr == 0) ? 0 : (dr / abs(dr));
-        int step_c = (dc == 0) ? 0 : (dc / abs(dc));
-        int len = fmax(abs(dr), abs(dc)) + 1;
-
-        int r = words[i].start_row;
-        int c = words[i].start_col;
-
-        for (int j = 0; j < len; j++) {
-            if (r >= 0 && r < rows && c >= 0 && c < cols) {
-                SDL_Rect cell = {
-                    offset_x + c * cell_size,
-                    offset_y + r * cell_size,
-                    cell_size,
-                    cell_size
-                };
-
-                SDL_SetRenderDrawColor(rectRenderer, 255, 0, 0, 180);
-                SDL_RenderFillRect(rectRenderer, &cell);
-
-                SDL_SetRenderDrawColor(rectRenderer, 255, 0, 0, 255);
-                SDL_RenderDrawRect(rectRenderer, &cell);
-            }
-            r += step_r;
-            c += step_c;
-        }
-
-        char *found = extract_word_from_grid(&words[i], grid);
-        if (found) {
-            printf("Mot trouvé : %s\n", found);
-            free(found);
-        }
-    }
-
-    SDL_DestroyRenderer(rectRenderer);
-
-    // Convertir la surface en texture et la superposer
-    SDL_Texture *rectTexture = SDL_CreateTextureFromSurface(renderer, rectSurface);
-    SDL_FreeSurface(rectSurface);
-
-    SDL_RenderCopy(renderer, rectTexture, NULL, &dragDrop->rect); // superpose sur toute la fenêtre
-    SDL_DestroyTexture(rectTexture);
-}
-

@@ -332,12 +332,37 @@ SDL_Surface *rotate_surface(SDL_Surface *src, double angle) {
 void rotateImage(SDL_Renderer *r, SDL_Surface *img, Button *b, int angle) {
     if(!img) return;
     SDL_Texture *t = SDL_CreateTextureFromSurface(r, img);
-    SDL_RenderCopyEx(r, t, NULL, &b->rect, angle, NULL, SDL_FLIP_NONE);
+    // On garde les proportions de l'image, centrée dans la zone
+    float scale = fminf((float)b->rect.w / img->w, (float)b->rect.h / img->h);
+    SDL_Rect dst = {0, 0, (int)(img->w * scale), (int)(img->h * scale)};
+    dst.x = b->rect.x + (b->rect.w - dst.w) / 2;
+    dst.y = b->rect.y + (b->rect.h - dst.h) / 2;
+    SDL_RenderCopyEx(r, t, NULL, &dst, angle, NULL, SDL_FLIP_NONE);
     SDL_DestroyTexture(t);
 }
 
-void displayImage(SDL_Renderer *r, SDL_Surface *img, Button *b) { 
-    rotateImage(r, img, b, 0); 
+void displayImage(SDL_Renderer *r, SDL_Surface *img, Button *b) {
+    rotateImage(r, img, b, 0);
+}
+
+// Rotation de 90° dans le sens horaire (la largeur et la hauteur sont échangées)
+SDL_Surface *rotate_90(SDL_Surface *src) {
+    SDL_Surface *img = SDL_ConvertSurfaceFormat(src, SDL_PIXELFORMAT_RGBA8888, 0);
+    if (!img) return NULL;
+    SDL_Surface *dst = SDL_CreateRGBSurfaceWithFormat(0, img->h, img->w, 32, SDL_PIXELFORMAT_RGBA8888);
+    if (!dst) {
+        SDL_FreeSurface(img);
+        return NULL;
+    }
+    for (int y = 0; y < dst->h; y++) {
+        for (int x = 0; x < dst->w; x++) {
+            Uint32 *sp = (Uint32*)((Uint8*)img->pixels + (img->h - 1 - x) * img->pitch) + y;
+            Uint32 *dp = (Uint32*)((Uint8*)dst->pixels + y * dst->pitch) + x;
+            *dp = *sp;
+        }
+    }
+    SDL_FreeSurface(img);
+    return dst;
 }
 
 // ================== PROCESS IMAGE CORRIGÉ ==================

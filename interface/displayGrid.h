@@ -56,5 +56,8 @@ double find_skew_angle(SDL_Surface *surface);
 
 SDL_Surface *rotate_surface(SDL_Surface *src, double angle_deg);
 
+// Rotation de 90° dans le sens horaire
+SDL_Surface *rotate_90(SDL_Surface *src);
+
 SDL_Surface* process_image(SDL_Surface *original_img);
 #endif
