@@ -1,0 +1,29 @@
+*.a
+*.lib
+*.o
+*.obj
+*.out
+*.swp
+
+.idea/
+*~
+*.DotSettings.user
+
+# Executables
+/main
+Neural_network/NeuralImage/neuron_train
+Neural_network/NeuralImage/neuron_test
+Neural_network/NeuralImage/generate_letters
+Neural_network/NeuralLogic/neuronne_logic
+
+# Fichiers generes
+grid_letters/
+list_letters/
+algorithmic/*.bmp
+algorithmic/*.txt
+results/
+Neural_network/NeuralImage/letter_polices/
+Neural_network/NeuralLogic/weight.txt
+
+# Polices personnelles pour l'entrainement (non redistribuables)
+Neural_network/NeuralImage/polices/

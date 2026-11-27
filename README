@@ -1,0 +1,198 @@
+OCR - Solveur de mots cachés
+============================
+
+Logiciel en C qui lit l'image d'une grille de mots cachés, reconnaît les lettres
+avec un réseau de neurones écrit à la main, trouve les mots de la liste dans la
+grille et les entoure.
+
+
+1. Installation
+---------------
+
+Sous Debian / Ubuntu / Kali :
+
+    sudo apt update
+    sudo apt install build-essential libsdl2-dev libsdl2-ttf-dev libsdl2-image-dev
+
+Facultatif, pour entraîner le réseau sur plus de polices :
+
+    sudo apt install fonts-liberation fonts-dejavu
+
+
+2. Utilisation rapide
+---------------------
+
+    make            # compile le programme
+    ./main          # lance l'interface
+
+Le fichier de poids du réseau (image_weight.txt) est fourni : il n'y a pas
+besoin d'entraîner avant d'utiliser le programme.
+
+Dans la fenêtre :
+- "File Upload" : choisir une image du dossier images/
+  (on peut aussi glisser-déposer une image dans la grande zone grise) ;
+- "Rotate" : tourner l'image de 90° si elle est à l'envers ;
+- "Solve the grid" : lit la grille et la liste, cherche les mots et les entoure.
+  L'image résolue est enregistrée dans results/solved_grid.bmp.
+
+Fichiers produits pendant la résolution (utiles pour comprendre une erreur) :
+- algorithmic/grid.bmp et algorithmic/list.bmp : l'image avec un cadre vert
+  autour de chaque lettre détectée ;
+- grid_letters/ et list_letters/ : chaque lettre découpée
+  (letter_<ligne>_<position>.bmp) ;
+- algorithmic/grid.txt et algorithmic/list.txt : le texte lu par le réseau ;
+- algorithmic/result.txt : la position des mots trouvés.
+
+
+3. Commandes
+------------
+
+    make             compile le programme ./main
+    make train       entraîne le réseau et écrit image_weight.txt
+    make test        tests du réseau + précision sur les lettres du dataset
+    make clean       supprime les fichiers compilés et générés
+
+Le réseau logique (premier rendu, portes ET / OU / NON) :
+
+    cd Neural_network/NeuralLogic && make && ./neuronne_logic
+
+
+4. Fonctionnement
+-----------------
+
+L'image passe par ces étapes :
+
+1. Prétraitement (interface/displayGrid.c, process_image)
+   - mise à l'échelle : une image plus grande que 1400 px ou plus petite que
+     600 px est ramenée à 1100 px, car la détection travaille en pixels ;
+   - binarisation (noir et blanc) avec un seuil automatique (méthode d'Otsu),
+     jamais en dessous de 150 : marche aussi pour des lettres grises claires ;
+   - redressement automatique de l'image si elle est penchée (transformée de Hough).
+
+2. Détection des lettres (algorithmic/grid_detection.c)
+   - chaque tache noire (blob) est une lettre candidate ;
+   - le bruit est enlevé : blobs bien plus petits ou bien plus grands que la
+     lettre médiane (points, morceaux de traits de la grille, titre, dessins) ;
+   - les lettres collées (empattements d'une police serif) sont séparées ;
+   - la page est découpée en zones séparées par de grands vides : la grille est
+     la zone qui a le plus de lettres, la liste est du côté de la grille
+     (gauche, droite, haut ou bas) qui contient le plus de lettres ;
+   - les lettres sont rangées en lignes ; dans la liste, une ligne peut contenir
+     plusieurs mots (liste en colonnes).
+
+3. Découpage (algorithmic/splitting.c) : chaque lettre est enregistrée en BMP.
+
+4. Reconnaissance (Neural_network/NeuralImage) : le réseau lit chaque BMP.
+
+5. Résolution (algorithmic/algorithm.c) : recherche des mots dans les
+   8 directions. Une lettre non détectée est remplacée par '?'.
+
+6. Affichage (interface/) : les mots trouvés sont entourés.
+
+
+5. Le réseau de neurones
+------------------------
+
+Fichiers : Neural_network/NeuralImage/
+
+    neural.h            constantes et fonctions du réseau
+    neuron_predict.c    lecture des BMP, prétraitement, calcul du réseau, poids
+    neuron_train.c      entraînement
+    neuron_test.c       tests
+    generate_letters.c  crée des images de lettres à partir de polices
+    letter/A ... Z/     lettres réelles découpées dans des grilles (583 images)
+
+Architecture : 784 entrées (image 28x28), 128 neurones cachés (sigmoïde),
+26 sorties (softmax, une par lettre de A à Z).
+
+Prétraitement d'une lettre :
+- lecture du BMP en 8, 24 ou 32 bits (SDL enregistre en 32 bits) ;
+- on garde seulement le rectangle autour de l'encre ;
+- la lettre est redimensionnée dans un carré 20x20 centré dans l'image 28x28,
+  sans la déformer, en niveaux de gris (0 = blanc, 1 = noir).
+C'est la même fonction à l'entraînement et à l'utilisation.
+
+Fichier de poids : image_weight.txt est un fichier texte
+("OCR_POIDS 1", les tailles du réseau, puis toutes les valeurs). Les nombres
+sont écrits avec 17 chiffres significatifs : on relit exactement les mêmes
+valeurs sur n'importe quel ordinateur. Un ancien fwrite de double en binaire
+dépendait de la machine.
+
+Entraînement (make train) :
+1. generate_letters crée Neural_network/NeuralImage/letter_polices/ : chaque
+   lettre dans chaque police trouvée, en 5 tailles, 3 inclinaisons, normale ou
+   compressée, normale ou grasse (environ 23 000 images avec les polices de base) ;
+2. neuron_train apprend sur letter/ (vraies lettres) et letter_polices/ :
+   - 1 image sur 5 de chaque lettre est gardée pour la validation et jamais apprise ;
+   - à chaque passage, les lettres sont décalées de -2 à +2 pixels et parfois
+     épaissies, pour que le réseau ne dépende pas de la position ni de l'épaisseur ;
+   - on garde les poids qui reconnaissent le mieux la validation.
+Durée : quelques minutes.
+
+Options :
+
+    cd Neural_network/NeuralImage
+    ./neuron_train <fichier_poids> <epochs> <dossier1> [dossier2 ...]
+    ./generate_letters <dossier_sortie> police1.ttf [police2.ttf ...]
+    ./neuron_test letter ../../image_weight.txt
+
+
+6. Utiliser d'autres images
+---------------------------
+
+Ce qui est géré automatiquement :
+- image plus grande ou plus petite que les exemples (mise à l'échelle) ;
+- lettres claires ou foncées (seuil automatique) ;
+- image penchée (redressement) ;
+- bruit léger, compression JPEG ;
+- grille avec ou sans traits, liste à gauche, à droite, au-dessus ou en dessous,
+  liste sur plusieurs colonnes ;
+- formats PNG, JPG, BMP.
+
+Si une image donne de mauvaises lettres, regarder dans l'ordre :
+
+a) algorithmic/grid.bmp : chaque lettre doit avoir son cadre vert.
+   - Lettres non encadrées ou coupées : le seuil de binarisation ne convient pas.
+     Il est affiché dans le terminal ("Seuil de binarisation"), on peut le forcer
+     dans process_image (interface/displayGrid.c).
+   - Grille et liste mélangées : les zones sont séparées par un vide d'au moins
+     1,5 fois la hauteur des lettres (min_gap dans perform_global_detection,
+     algorithmic/grid_detection.c).
+
+b) grid_letters/ : si les lettres sont bien découpées mais mal reconnues, le
+   réseau ne connaît pas cette police. Deux solutions, puis make train :
+   - mettre la police (.ttf) dans Neural_network/NeuralImage/polices/ ;
+   - ou ajouter des vraies lettres : copier les fichiers de grid_letters/ dans
+     le bon dossier letter/<LETTRE>/ en leur donnant un nom unique.
+     grid_letters/letter_3_5.bmp est la lettre de la ligne 3, colonne 5
+     (comptées à partir de 0), on peut donc la retrouver sur l'image.
+
+Résultats sur les images du dossier images/ :
+
+    level_1_image_1   9/9 mots, 0 lettre fausse dans la grille
+    level_1_image_2   13/13 mots, 0 lettre fausse
+    level_2_image_1   10/10 mots, 0 lettre fausse (image penchée et bruitée)
+    level_2_image_2   10/10 mots
+    level_3_image_1   14/21 mots, 4 lettres fausses sur 368
+
+Limites connues :
+- petite police serif où les lettres se touchent (liste de level_3) : certaines
+  paires restent collées (par exemple "IS" lu "H") ;
+- image très petite (moins de 450 px) : les traits fins peuvent se casser ;
+- image très bruitée et penchée en même temps ;
+- seulement les lettres majuscules de A à Z.
+
+
+7. Organisation du projet
+-------------------------
+
+    main.c                      fenêtre et boucle principale
+    interface/                  boutons, affichage, prétraitement de l'image
+    algorithmic/grid_detection  détection des lettres, de la grille et de la liste
+    algorithmic/splitting       découpage des lettres et sauvegarde du résultat
+    algorithmic/algorithm       recherche des mots
+    Neural_network/NeuralImage  réseau de reconnaissance des lettres
+    Neural_network/NeuralLogic  réseau des portes logiques
+    images/                     images d'exemple
+    image_weight.txt            poids du réseau entraîné
+    Arial.ttf                   police de l'interface
